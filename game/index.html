@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Warung Tengah Malam — Roguelike Deckbuilder</title>
+<style>html,body{margin:0;height:100%;background:#0b1026;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%;display:block}</style>
+</head><body>
+<canvas id="game" width="1280" height="720" aria-label="Warung Tengah Malam roguelike deckbuilder"></canvas>
+<script>
+"use strict";
+// Warung Tengah Malam: original roguelike deckbuilder. You keep a small
+// Indonesian grocery stall open past midnight; customers, debts and strange
+// night visitors are fought with a deck of goods. No network, no assets.
+const cv=document.getElementById('game'),ctx=cv.getContext('2d');
+const W=1280,H=720;
+let seed=(+new URLSearchParams(location.search).get('seed'))||20261213;
+function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
+function ri(a,b){return a+Math.floor(rnd()*(b-a+1))}
+function pick(a){return a[Math.floor(rnd()*a.length)]}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+// ---------- audio: tiny original WebAudio bleeps ----------
+let AC=null;
+function beep(f,d,type){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const o=AC.createOscillator(),g=AC.createGain();o.type=type||'triangle';o.frequency.value=f;
+ g.gain.setValueAtTime(.12,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
+ o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+const sfx={play:()=>beep(520,.12),hit:()=>beep(160,.18,'sawtooth'),block:()=>beep(300,.12,'square'),
+ coin:()=>{beep(880,.1);setTimeout(()=>beep(1320,.14),70)},hurt:()=>beep(110,.25,'sawtooth'),
+ win:()=>[523,659,784,1046].forEach((f,i)=>setTimeout(()=>beep(f,.2),i*110))};
+// ---------- cards ----------
+const CARDS={
+ mie:{n:'Mie Instan',c:1,t:'atk',d:6,x:'Serang 6. Klasik tengah malam.',col:'#e8a33d',icon:'🍜'},
+ kopi:{n:'Kopi Sachet',c:0,t:'skill',x:'+1 Energi, tarik 1 kartu.',col:'#8a5a33',icon:'☕'},
+ kerupuk:{n:'Kerupuk Kaleng',c:1,t:'skill',x:'Dapat 7 Blok.',col:'#d9c27a',icon:'🥠'},
+ sambal:{n:'Sambal Botol',c:1,t:'atk',d:4,x:'Serang 4, beri 2 Pedas.',col:'#c93b2e',icon:'🌶'},
+ telur:{n:'Telur Dadar',c:1,t:'atk',d:8,x:'Serang 8.',col:'#e5c84b',icon:'🍳'},
+ teh:{n:'Teh Botol Dingin',c:1,t:'skill',x:'Pulih 4 HP, 4 Blok.',col:'#4b9e6b',icon:'🍵'},
+ bon:{n:'Catat di Buku Bon',c:1,t:'skill',x:'Tarik 2 kartu.',col:'#5b7fb8',icon:'📒'},
+ gas:{n:'Tabung Gas 3kg',c:2,t:'atk',d:14,x:'Serang SEMUA 14. Habis pakai.',col:'#57a05a',icon:'🟢',ex:1},
+ rokok:{n:'Korek Api',c:0,t:'atk',d:3,x:'Serang 3.',col:'#b8542e',icon:'🔥'},
+ gorengan:{n:'Gorengan Hangat',c:1,t:'skill',x:'Dapat 5 Blok, tarik 1.',col:'#d98a3d',icon:'🍤'},
+ utang:{n:'Tagih Utang',c:1,t:'atk',d:5,x:'Serang 5, dapat 6 Koin.',col:'#7a5fb0',icon:'💸'},
+ tolak:{n:'Tolak Angin',c:1,t:'skill',x:'Hapus Pedas, pulih 3 HP.',col:'#4ba3a3',icon:'🌿'},
+ nasi:{n:'Nasi Kucing',c:2,t:'atk',d:11,x:'Serang 11, pulih 2 HP.',col:'#c9b458',icon:'🍙'},
+ es:{n:'Es Batu Sekantong',c:1,t:'atk',d:5,x:'Serang 5, musuh Lemah 1.',col:'#6bb8d6',icon:'🧊'},
+ promo:{n:'Promo Beli 2 Gratis 1',c:2,t:'skill',x:'Tarik 3, +1 Energi. Habis.',col:'#c94f8a',icon:'🎁',ex:1},
+ sapu:{n:'Sapu Lidi',c:1,t:'atk',d:7,x:'Serang 7. Usir yang aneh.',col:'#a8874f',icon:'🧹'},
+};
+const CARD_POOL=Object.keys(CARDS);
+const RELICS=[
+ {n:'Termos Kopi',x:'+1 Energi di giliran pertama tiap pertarungan.',icon:'🫖'},
+ {n:'Buku Bon Kulit',x:'Tarik +1 kartu tiap pertarungan.',icon:'📕'},
+ {n:'Lampu Petromak',x:'Mulai pertarungan dengan 6 Blok.',icon:'🏮'},
+ {n:'Kaleng Kerupuk',x:'Pulih 3 HP setelah menang.',icon:'🥫'},
+ {n:'Kipas Angin Kecil',x:'Kartu serangan pertama +3 damage.',icon:'🌀'},
+ {n:'Dompet Lusuh',x:'+40 Koin sekarang, harga istirahat gratis.',icon:'👛'}];
+const ENEMIES=[
+ {n:'Pembeli Ngebon',hp:34,icon:'🧍',moves:[['atk',7],['atk',9],['buff',0]]},
+ {n:'Kucing Gudang',hp:28,icon:'🐈',moves:[['atk',6],['atk',6],['atk',11]]},
+ {n:'Debt Collector',hp:48,icon:'🕴',moves:[['atk',10],['block',8],['atk',13]]},
+ {n:'Anak Motor',hp:38,icon:'🏍',moves:[['atk',8],['atk',5],['buff',0]]},
+ {n:'Tikus Beras',hp:24,icon:'🐀',moves:[['atk',5],['atk',8]]},
+ {n:'Preman Parkir',hp:55,icon:'💪',moves:[['atk',11],['atk',8],['block',10]]}];
+const BOSS={n:'JURAGAN TENGAH MALAM',hp:120,icon:'👹',moves:[['atk',14],['atk',10],['buff',0],['atk',18],['block',14]]};
+const EVENTS=[
+ {t:'Pelanggan Misterius',x:'Seorang nenek membayar dengan koin kuno dan tersenyum terlalu lama.',a:['Terima koin (+50 Koin, -4 HP)','Tolak sopan (pulih 6 HP)']},
+ {t:'Hujan Deras',x:'Atap bocor tepat di atas rak mie. Ember atau lap?',a:['Tampung air (dapat kartu Es Batu)','Lap cepat (+5 Blok permanen run ini: pulih 8)']},
+ {t:'Motor Mogok',x:'Pengendara minta dorong motor sampai ujung gang.',a:['Bantu dorong (-5 HP, dapat Relic acak)','Panggil bengkel (-30 Koin, pulih 10)']}];
+// ---------- state ----------
+let S;
+function newRun(){
+ S={screen:'title',hp:72,maxhp:72,coins:60,floor:0,deck:[],relics:[],map:[],node:null,
+    combat:null,reward:null,event:null,msg:'',floaters:[],shake:0,turn:1,firstAtk:true};
+ for(let i=0;i<4;i++)S.deck.push('mie');
+ for(let i=0;i<4;i++)S.deck.push('kerupuk');
+ S.deck.push('kopi','sambal','bon','telur');
+ buildMap();
+}
+function buildMap(){
+ S.map=[];const kinds=['fight','fight','event','fight','rest','fight','elite','event','fight','rest','fight','boss'];
+ for(let r=0;r<kinds.length;r++){const row=[];const n=r===kinds.length-1?1:ri(2,3);
+  for(let i=0;i<n;i++){let k=kinds[r];if(r>0&&r<kinds.length-1&&rnd()<.25)k=pick(['event','rest','fight']);
+   row.push({kind:k,row:r,col:i,done:false,x:0,y:0});}
+  S.map.push(row);}
+}
+function startCombat(elite,boss){
+ const list=boss?[BOSS]:elite?[ENEMIES[5],ENEMIES[2]]:[pick(ENEMIES),pick(ENEMIES)];
+ const foes=list.slice(0,boss?1:ri(1,2)).map(e=>{const hp=e.hp+ri(0,6)+S.floor*2;return{n:e.n,icon:e.icon,hp:hp,
+   maxhp:hp,block:0,pedas:0,weak:0,str:0,moves:e.moves,intent:null}});
+ S.combat={foes,draw:shuffle(S.deck.slice()),hand:[],discard:[],energy:3,block:0,turn:1,over:false};
+ S.firstAtk=true;
+ if(hasRelic('Lampu Petromak'))S.combat.block=6;
+ drawCards(5+(hasRelic('Buku Bon Kulit')?1:0));
+ if(hasRelic('Termos Kopi'))S.combat.energy++;
+ foes.forEach(planIntent);S.screen='combat';S.msg=boss?'Juragan datang menagih sewa warung!':'Pelanggan malam datang!';
+}
+function hasRelic(n){return S.relics.some(r=>r.n===n)}
+function planIntent(f){const m=pick(f.moves);f.intent={type:m[0],val:m[1]+(m[0]==='atk'?f.str:0)}}
+function drawCards(n){const c=S.combat;for(let i=0;i<n;i++){
+ if(!c.draw.length){c.draw=shuffle(c.discard);c.discard=[]}
+ if(c.draw.length&&c.hand.length<10)c.hand.push(c.draw.pop());}}
+function damageFoe(f,d){let left=d;const blocked=Math.min(f.block,left);f.block-=blocked;left-=blocked;
+ f.hp-=left;floater(f.x||900,240,'-'+d,'#ffd166');sfx.hit();S.shake=6;}
+function floater(x,y,t,col){S.floaters.push({x,y,t,col,life:50})}
+function playCard(i){
+ const c=S.combat;if(!c||c.over||i>=c.hand.length)return;
+ const id=c.hand[i],card=CARDS[id];
+ if(card.c>c.energy){S.msg='Energi kurang!';beep(200,.1,'square');return}
+ c.energy-=card.c;c.hand.splice(i,1);
+ const alive=c.foes.filter(f=>f.hp>0);const target=alive[0];
+ if(card.t==='atk'&&target){let d=card.d||0;
+   if(S.firstAtk&&hasRelic('Kipas Angin Kecil'))d+=3;S.firstAtk=false;
+   if(id==='gas')alive.forEach(f=>damageFoe(f,d));else damageFoe(target,d);
+   if(id==='sambal')target.pedas+=2;if(id==='es')target.weak+=1;
+   if(id==='utang'){S.coins+=6;sfx.coin()}if(id==='nasi')heal(2);}
+ if(id==='kopi'){c.energy++;drawCards(1)}
+ if(id==='kerupuk')c.block+=7;if(id==='gorengan'){c.block+=5;drawCards(1)}
+ if(id==='teh'){heal(4);c.block+=4}if(id==='bon')drawCards(2);
+ if(id==='promo'){drawCards(3);c.energy++}
+ if(id==='tolak')heal(3);
+ if(!card.ex)c.discard.push(id);
+ sfx.play();checkCombatEnd();
+}
+function heal(n){S.hp=Math.min(S.maxhp,S.hp+n);floater(240,300,'+'+n+' HP','#7be495')}
+function endTurn(){
+ const c=S.combat;if(!c||c.over)return;
+ c.discard.push(...c.hand);c.hand=[];
+ for(const f of c.foes){if(f.hp<=0)continue;
+  if(f.pedas>0){f.hp-=f.pedas;floater(f.x||900,200,'🌶-'+f.pedas,'#ff8a5c');f.pedas--}
+  if(f.hp<=0)continue;
+  const it=f.intent;
+  if(it.type==='atk'){let d=it.val;if(f.weak>0){d=Math.floor(d*.75);f.weak--}
+   const blocked=Math.min(c.block,d);c.block-=blocked;d-=blocked;
+   if(d>0){S.hp-=d;sfx.hurt();S.shake=10;floater(240,260,'-'+d,'#ff6b6b')}else sfx.block();}
+  else if(it.type==='block')f.block+=it.val;
+  else f.str+=2;
+  planIntent(f);}
+ if(S.hp<=0){S.hp=0;S.screen='gameover';return}
+ c.block=0;c.energy=3;c.turn++;drawCards(5);checkCombatEnd();
+}
+function checkCombatEnd(){
+ const c=S.combat;if(!c||c.foes.some(f=>f.hp>0))return;c.over=true;
+ const boss=S.node&&S.node.kind==='boss';
+ S.coins+=ri(15,30);sfx.coin();
+ if(hasRelic('Kaleng Kerupuk'))heal(3);
+ if(boss){S.screen='victory';sfx.win();return}
+ const opts=shuffle(CARD_POOL.slice()).slice(0,3);
+ S.reward={cards:opts,relic:(S.node&&S.node.kind==='elite')?pick(RELICS.filter(r=>!hasRelic(r.n))):null};
+ S.screen='reward';
+}
+function chooseNode(node){
+ if(node.row!==S.floor)return;S.node=node;node.done=true;
+ if(node.kind==='fight')startCombat(false,false);
+ else if(node.kind==='elite')startCombat(true,false);
+ else if(node.kind==='boss')startCombat(false,true);
+ else if(node.kind==='rest'){S.screen='rest'}
+ else{S.event=pick(EVENTS);S.screen='event'}
+}
+function nextFloor(){S.floor++;S.screen=S.floor>=S.map.length?'victory':'map'}
+// ---------- drawing helpers ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function box(x,y,w,h,fill,stroke){rr(x,y,w,h,14);ctx.fillStyle=fill;ctx.fill();
+ if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=3;ctx.stroke()}}
+function text(t,x,y,size,col,align,bold){ctx.fillStyle=col||'#fff';ctx.font=(bold?'bold ':'')+size+'px system-ui,sans-serif';
+ ctx.textAlign=align||'left';ctx.textBaseline='middle';ctx.fillText(t,x,y)}
+function wrap(t,x,y,w,size,col){ctx.font=size+'px system-ui,sans-serif';ctx.fillStyle=col||'#fff';
+ ctx.textAlign='left';const words=t.split(' ');let line='',yy=y;
+ for(const wd of words){if(ctx.measureText(line+wd).width>w){ctx.fillText(line,x,yy);line='';yy+=size+5}line+=wd+' '}
+ ctx.fillText(line,x,yy);return yy}
+function bg(){
+ const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'#141b3d');g.addColorStop(.6,'#1d2447');g.addColorStop(1,'#2a1f3d');
+ ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ ctx.fillStyle='#f5eeda';ctx.beginPath();ctx.arc(1150,80,38,0,7);ctx.fill();
+ ctx.fillStyle='rgba(255,255,255,.8)';
+ for(let i=0;i<70;i++){const x=(i*173)%W,y=(i*97)%260;ctx.fillRect(x,y,2,2)}
+ // stall silhouette
+ ctx.fillStyle='#0d1128';ctx.fillRect(0,560,W,160);
+ ctx.fillStyle='#3a2a1c';ctx.fillRect(60,470,420,110);
+ ctx.fillStyle='#8a3324';ctx.beginPath();ctx.moveTo(40,470);ctx.lineTo(270,400);ctx.lineTo(500,470);ctx.closePath();ctx.fill();
+ ctx.fillStyle='#ffd166';for(let i=0;i<5;i++){ctx.beginPath();ctx.arc(110+i*80,492,10,0,7);ctx.fill()}
+ ctx.fillStyle='#ffe9a8';ctx.font='bold 26px system-ui';ctx.textAlign='left';ctx.fillText('WARUNG 24 JAM',110,545);
+}
+function hud(){
+ box(18,14,560,54,'rgba(10,14,36,.85)','#ffd166');
+ text('❤ '+S.hp+'/'+S.maxhp,36,42,24,'#ff8a8a','left',1);
+ text('🪙 '+S.coins,200,42,24,'#ffd166','left',1);
+ text('🃏 Deck '+S.deck.length,320,42,22,'#cfe3ff','left',1);
+ text('Lantai '+(S.floor+1)+'/'+S.map.length,460,42,22,'#cfe3ff','left',1);
+ S.relics.forEach((r,i)=>{text(r.icon,600+i*44,42,30,'#fff','center')});
+}
+let buttons=[];
+function button(x,y,w,h,label,fn,col){buttons.push({x,y,w,h,fn});
+ box(x,y,w,h,col||'#8a3324','#ffd166');text(label,x+w/2,y+h/2,22,'#fff','center',1)}
+function drawCard(id,x,y,w,h,idx,energy){
+ const c=CARDS[id];const afford=energy===undefined||c.c<=energy;
+ box(x,y,w,h,afford?'#fff8ea':'#9a958c',c.col);
+ ctx.fillStyle=c.col;rr(x,y,w,44,14);ctx.fill();
+ text(c.icon,x+w/2,y+78,44,'#fff','center');
+ text(c.n,x+w/2+14,y+22,16,'#fff','center',1);
+ wrap(c.x,x+12,y+112,w-24,15,'#333');
+ ctx.fillStyle='#2a6fdb';ctx.beginPath();ctx.arc(x+22,y+22,17,0,7);ctx.fill();
+ text(c.c,x+22,y+23,20,'#fff','center',1);
+ if(idx!==undefined)text((idx+1)+'',x+w-18,y+h-16,16,'#888','center',1);
+ buttons.push({x,y,w,h,fn:()=>playCard(idx)});
+}
+function drawTitle(){
+ bg();text('🌙 WARUNG TENGAH MALAM',W/2,150,58,'#ffd166','center',1);
+ text('Roguelike Deckbuilder',W/2,205,30,'#cfe3ff','center',1);
+ wrap('Jaga warung sembako sampai fajar. Susun deck dari mie, kopi, sambal dan buku bon; hadapi pembeli ngebon, debt collector, sampai Juragan Tengah Malam. Pilih jalan di peta, kumpulkan relic, dan jangan sampai HP habis.',
+   340,270,600,21,'#fff');
+ button(490,430,300,64,'▶  MULAI RUN',()=>{S.screen='map';beep(660,.15)});
+ text('Klik / Enter: mulai • 1-9: main kartu • E: akhiri giliran',W/2,540,19,'#aab6e8','center');
+}
+function drawMap(){
+ bg();hud();text('🗺 PETA GANG TENGAH MALAM — pilih ruangan lantai '+(S.floor+1),W/2,105,30,'#ffd166','center',1);
+ const icons={fight:'⚔',elite:'💀',event:'❓',rest:'🛏',boss:'👹'};
+ const names={fight:'Pembeli',elite:'Elite',event:'Kejadian',rest:'Istirahat',boss:'JURAGAN'};
+ S.map.forEach((row,r)=>{row.forEach((node,i)=>{
+   node.x=W/2+(i-(row.length-1)/2)*230;node.y=640-r*42;
+   if(r<S.map.length-1){ctx.strokeStyle='rgba(255,209,102,.35)';ctx.lineWidth=3;
+     S.map[r+1].forEach(n2=>{ctx.beginPath();ctx.moveTo(node.x,node.y);
+       ctx.lineTo(W/2+(n2.col-(S.map[r+1].length-1)/2)*230,640-(r+1)*42);ctx.stroke()});}
+   const active=r===S.floor;
+   ctx.fillStyle=node.done?'#3f7d4e':active?'#ffd166':'#39406e';
+   ctx.beginPath();ctx.arc(node.x,node.y,active?26:19,0,7);ctx.fill();
+   ctx.strokeStyle='#fff';ctx.lineWidth=active?4:2;ctx.stroke();
+   text(icons[node.kind],node.x,node.y+1,active?26:19,'#fff','center');
+   if(active){text(names[node.kind],node.x,node.y+42,17,'#fff','center',1);
+     buttons.push({x:node.x-55,y:node.y-30,w:110,h:80,fn:()=>chooseNode(node)});}
+ });});
+ text('Klik ruangan menyala untuk lanjut. Run berakhir di Juragan lantai terakhir.',W/2,690,18,'#aab6e8','center');
+}
+function drawCombat(){
+ bg();hud();const c=S.combat;
+ // player
+ text('🧑‍🍳',240,330,110,'#fff','center');
+ text('Penjaga Warung',240,410,22,'#fff','center',1);
+ if(c.block>0)text('🛡 Blok '+c.block,240,442,22,'#8ad6ff','center',1);
+ // enemies with intents
+ c.foes.forEach((f,i)=>{f.x=820+i*260;const y=320;
+   if(f.hp<=0){text('💨',f.x,y,70,'#fff','center');return}
+   text(f.icon,f.x,y,105,'#fff','center');
+   text(f.n,f.x,y+82,21,'#fff','center',1);
+   box(f.x-85,y+98,170,20,'#3a1020','#ff8a8a');
+   ctx.fillStyle='#e5484d';rr(f.x-83,y+100,166*Math.max(0,f.hp)/f.maxhp,16,8);ctx.fill();
+   text(f.hp+'/'+f.maxhp,f.x,y+109,15,'#fff','center',1);
+   const it=f.intent;const label=it.type==='atk'?'⚔ Serang '+it.val:it.type==='block'?'🛡 Blok '+it.val:'⬆ Menguat +2';
+   box(f.x-95,y-118,190,40,'rgba(90,16,32,.92)','#ff8a8a');
+   text(label,f.x,y-97,20,'#ffd166','center',1);
+   let st='';if(f.block)st+='🛡'+f.block+' ';if(f.pedas)st+='🌶'+f.pedas+' ';if(f.weak)st+='Lemah ';if(f.str)st+='+'+f.str+' Str';
+   if(st)text(st,f.x,y+140,18,'#ffb3ab','center',1);});
+ text(S.msg,W/2,100,24,'#ffe9a8','center',1);
+ // energy + piles
+ ctx.fillStyle='#2a6fdb';ctx.beginPath();ctx.arc(90,620,42,0,7);ctx.fill();
+ ctx.strokeStyle='#ffd166';ctx.lineWidth=4;ctx.stroke();
+ text(c.energy+'/3',90,612,30,'#fff','center',1);text('ENERGI',90,642,14,'#fff','center',1);
+ text('🂠 Tarik '+c.draw.length,190,600,19,'#cfe3ff','left',1);
+ text('🗑 Buang '+c.discard.length,190,632,19,'#cfe3ff','left',1);
+ text('Giliran '+c.turn,190,664,19,'#cfe3ff','left',1);
+ const n=c.hand.length,cw=150,gap=Math.min(14,(760-n*cw)/Math.max(1,n-1));
+ c.hand.forEach((id,i)=>drawCard(id,330+i*(cw+gap),500,cw,205,i,c.energy));
+ button(1090,560,165,62,'AKHIRI ▶ (E)',endTurn,'#2a6fdb');
+}
+function drawReward(){
+ bg();hud();text('🎉 MENANG! Pilih 1 kartu untuk deck',W/2,130,36,'#ffd166','center',1);
+ S.reward.cards.forEach((id,i)=>{const x=300+i*250;
+   drawCard(id,x,210,200,280,undefined,99);
+   buttons[buttons.length-1].fn=()=>{S.deck.push(id);sfx.coin();nextFloor()};});
+ if(S.reward.relic){const r=S.reward.relic;
+   text('Relic elite: '+r.icon+' '+r.n+' — '+r.x,W/2,545,22,'#ffe9a8','center',1);
+   button(490,580,300,56,'Ambil Relic + Lewati Kartu',()=>{
+     if(!hasRelic(r.n))S.relics.push(r);nextFloor();});}
+ else button(540,580,200,56,'Lewati',nextFloor);
+}
+function drawEvent(){
+ bg();hud();const e=S.event;
+ box(290,140,700,330,'rgba(16,20,48,.94)','#ffd166');
+ text('❓ '+e.t,W/2,195,34,'#ffd166','center',1);
+ wrap(e.x,350,250,580,23,'#fff');
+ e.a.forEach((a,i)=>button(340,360+i*72,600,56,a,()=>resolveEvent(i),'#39406e'));
+}
+function resolveEvent(i){
+ const t=S.event.t;
+ if(t.includes('Misterius')){if(i===0){S.coins+=50;S.hp-=4}else heal(6)}
+ else if(t.includes('Hujan')){if(i===0)S.deck.push('es');else heal(8)}
+ else{if(i===0){S.hp-=5;const r=pick(RELICS.filter(r=>!hasRelic(r.n)));if(r)S.relics.push(r)}
+      else{S.coins=Math.max(0,S.coins-30);heal(10)}}
+ if(S.hp<=0){S.hp=0;S.screen='gameover';return}
+ sfx.coin();nextFloor();
+}
+function drawRest(){
+ bg();hud();text('🛏 ISTIRAHAT DI BANGKU WARUNG',W/2,150,36,'#ffd166','center',1);
+ text('HP '+S.hp+'/'+S.maxhp+' • Koin '+S.coins,W/2,205,24,'#fff','center');
+ button(340,300,600,64,'Tidur sebentar: pulih 30% HP',()=>{heal(Math.ceil(S.maxhp*.3));nextFloor()});
+ button(340,390,600,64,'Racik ulang: hapus 1 kartu acak dari deck',()=>{
+   if(S.deck.length>5)S.deck.splice(ri(0,S.deck.length-1),1);nextFloor();},'#39406e');
+ button(340,480,600,64,'Beli relic acak (50 Koin)',()=>{
+   if(S.coins>=50){S.coins-=50;const r=pick(RELICS.filter(r=>!hasRelic(r.n)));if(r)S.relics.push(r)}nextFloor();},'#2a6fdb');
+}
+function drawEnd(win){
+ bg();hud();
+ text(win?'🌅 FAJAR TIBA — WARUNG SELAMAT!':'💀 WARUNG TUTUP PAKSA',W/2,220,46,'#ffd166','center',1);
+ text(win?'Juragan kalah. Deck '+S.deck.length+' kartu, '+S.relics.length+' relic, HP '+S.hp+'.':
+          'Run berakhir di lantai '+(S.floor+1)+'. Deck '+S.deck.length+' kartu.',W/2,300,25,'#fff','center');
+ button(490,400,300,64,'↻ RUN BARU',()=>{newRun();S.screen='map'});
+}
+function draw(){
+ buttons=[];ctx.save();
+ if(S.shake>0){ctx.translate(ri(-S.shake,S.shake),ri(-S.shake,S.shake));S.shake--}
+ if(S.screen==='title')drawTitle();
+ else if(S.screen==='map')drawMap();
+ else if(S.screen==='combat')drawCombat();
+ else if(S.screen==='reward')drawReward();
+ else if(S.screen==='event')drawEvent();
+ else if(S.screen==='rest')drawRest();
+ else drawEnd(S.screen==='victory');
+ S.floaters=S.floaters.filter(f=>f.life>0);
+ for(const f of S.floaters){text(f.t,f.x,f.y-(50-f.life),28,f.col,'center',1);f.life--}
+ ctx.restore();
+ requestAnimationFrame(draw);
+}
+// ---------- input ----------
+function toGame(e){const r=cv.getBoundingClientRect();
+ return{x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height}}
+cv.addEventListener('click',e=>{const p=toGame(e);
+ for(let i=buttons.length-1;i>=0;i--){const b=buttons[i];
+  if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){b.fn();break}}});
+addEventListener('keydown',e=>{
+ if(S.screen==='title'&&(e.key==='Enter'||e.key===' ')){S.screen='map';return}
+ if(S.screen==='combat'){if(e.key>='1'&&e.key<='9')playCard(+e.key-1);
+  if(e.key==='e'||e.key==='E'||e.key==='Enter')endTurn();}
+ if((S.screen==='gameover'||S.screen==='victory')&&e.key==='Enter'){newRun();S.screen='map'}
+});
+// screenshot staging: ?shot=title|map|combat|reward
+newRun();
+const shot=new URLSearchParams(location.search).get('shot');
+if(shot==='map'){S.screen='map';S.floor=3;S.relics=[RELICS[0],RELICS[2]]}
+if(shot==='combat'){S.floor=4;S.relics=[RELICS[0],RELICS[2]];startCombat(false,false);
+ S.combat.hand=['mie','sambal','kopi','gas','kerupuk'];S.combat.energy=3;S.combat.block=7;
+ S.combat.foes[0].pedas=2;}
+if(shot==='reward'){S.floor=6;S.relics=[RELICS[1]];
+ S.reward={cards:['gas','promo','nasi'],relic:RELICS[4]};S.screen='reward'}
+draw();
+</script></body></html>
